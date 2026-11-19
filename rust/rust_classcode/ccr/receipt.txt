@@ -1,0 +1,12 @@
+USF Bookstore
+book1: $20.00
+book2: $20.00
+book3: $20.00
+book4: $20.00
+book5: $20.00
+Items: 5
+Subtotal: $100.00
+Discount: $10.00
+Tax: $6.30
+Final total: $96.30
+Most expensive: book1 ($20.00)
