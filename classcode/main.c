@@ -1,11 +1,15 @@
 /* ============================================================
    Student Information Management System (SIMS)
    COP 3515 - Advanced Program Design
-   Client Change Request: CCR-006 (builds on CCR-001 through CCR-005)
+   Client Change Request: CCR-007 (builds on CCR-001 through CCR-006)
    ============================================================
-   PURPOSE: Refactoring only. The program behaves exactly like
-   the CCR-005 version, but every major task is now its own
-   function and main() just calls them.
+   PURPOSE: Adds program statistics (variable scope lesson).
+   While the program runs it keeps track of:
+     - total students entered
+     - average GPA of all students entered
+     - number of Honors students
+   Menu option 6 (Display Statistics) shows them. Everything
+   from CCR-001 through CCR-006 behaves exactly as before.
 
    FUNCTION OVERVIEW:
      main
@@ -18,27 +22,56 @@
             |     +-- readLine
             |     +-- readStudentName
             |     |     +-- readLine
+            |     +-- displayInputEnded
             |     +-- calculateStanding
             +-- displayStudentReport
             |     +-- getStandingText
             +-- enterGrades
             |     +-- readLine
+            |     +-- displayInputEnded
             |     +-- calculateGradeStatistics
             +-- saveStudentRecord
             |     +-- getStandingText
+            +-- displayStatistics            (NEW in CCR-007)
             +-- displayExitMessage
             +-- displayEndOfInputMessage
             +-- displayInvalidSelection
 
+   VARIABLE SCOPE (CCR-007):
+     GLOBAL (must live for the whole run, shared by functions):
+       totalStudents - written by addStudent, read by displayStatistics
+       gpaSum        - written by addStudent, read by displayStatistics
+       honorsCount   - written by addStudent, read by displayStatistics
+       (plus the one student's data from CCR-006, still global
+        because pointers are out of scope)
+     LOCAL (only needed while one function runs):
+       averageGpa in displayStatistics. It is NOT stored globally
+       because it can always be recalculated from gpaSum and
+       totalStudents, so a stored copy could only go out of date.
+       Also every line[], junk, newID, newGpa, i, and so on.
+
    DESIGN NOTES / ASSUMPTIONS:
      - Pointers are out of scope, so the one student's data is
-       stored in file-scope (global) variables. That lets the
-       functions share the data without pointer parameters.
-       Arrays are passed as parameters where needed.
-     - Validation errors never end the program. Each function
-       prints its error and returns to the menu.
+       stored in file-scope (global) variables. Arrays are passed
+       as parameters where needed.
+     - Validation errors never end the program. When a value is
+       invalid, the error is shown and the SAME field is asked for
+       again ("Please try again.") until it is valid. Only the
+       failed field is repeated; earlier valid answers are kept.
+       The loop stops if the input runs out (Ctrl+D / Ctrl+Z), so
+       the program can never get stuck in an endless loop.
+     - Bad menu selections show an error and the menu is shown
+       again, so the user is asked to choose again.
      - Add Student and Enter Grades read into temporary
-       variables and only commit when everything is valid.
+       variables and only commit when everything is valid. If the
+       input ends part way through, nothing is saved.
+     - Statistics are updated ONLY after a student is successfully
+       added, so rejected entries are never counted. Entering the
+       same student twice counts twice.
+     - A student is Honors when calculateStanding() says HONORS
+       (GPA >= 3.50), so that rule is written in only one place.
+     - Statistics last for one run only. They are not saved to
+       student_records.txt.
      - Reading student information from a file is NOT
        implemented (the CCR says "if implemented").
    ============================================================ */
@@ -60,7 +93,7 @@ enum AcademicStanding {
 };
 
 /* INPUT_ERROR and INPUT_EOF are special values that
-   getMenuSelection() returns. 1 through 5 are real choices. */
+   getMenuSelection() returns. 1 through 6 are real choices. */
 enum MenuOption {
   INPUT_EOF = -1,
   INPUT_ERROR = 0,
@@ -68,14 +101,19 @@ enum MenuOption {
   MENU_DISPLAY,
   MENU_GRADES,
   MENU_SAVE,
-  MENU_EXIT
+  MENU_EXIT,
+  MENU_STATISTICS
 };
 
 enum LineStatus { LINE_OK, LINE_TOO_LONG, LINE_EOF };
 
+/* Result of reading a student name: good, not valid, or no more
+   input. NAME_EOF is separate so a re-ask loop can stop. */
+enum NameStatus { NAME_OK, NAME_INVALID, NAME_EOF };
+
 /* ---- Constants describing this program ---- */
 const char COURSE_TITLE[] = "Student Information Management System";
-const char VERSION_NUMBER[] = "6.0";
+const char VERSION_NUMBER[] = "7.0";
 const char FILE_NAME[] = "student_records.txt";
 
 /* ---- The student's data (shared by the functions) ---- */
@@ -90,6 +128,13 @@ double lowestGrade = 0.0;
 bool studentAdded = false;
 bool gradesEntered = false;
 
+/* ---- Program statistics (CCR-007) ----
+   Global because they must keep their values from one menu
+   choice to the next for the entire run of the program. */
+int totalStudents = 0;
+double gpaSum = 0.0;
+int honorsCount = 0;
+
 /* ---- Function prototypes ---- */
 void displayHeader(void);
 void displayMainMenu(void);
@@ -97,13 +142,15 @@ enum LineStatus readLine(char line[]);
 int getMenuSelection(void);
 bool processMenuSelection(int choice);
 void addStudent(void);
-bool readStudentName(char name[]);
+enum NameStatus readStudentName(char name[]);
 enum AcademicStanding calculateStanding(double studentGpa);
 void getStandingText(enum AcademicStanding level, char text[]);
 void enterGrades(void);
 void calculateGradeStatistics(void);
 void displayStudentReport(void);
 void saveStudentRecord(void);
+void displayStatistics(void);
+void displayInputEnded(void);
 void displayExitMessage(void);
 void displayEndOfInputMessage(void);
 void displayInvalidSelection(void);
@@ -137,6 +184,7 @@ void displayMainMenu(void) {
   printf("3. Enter Grades\n");
   printf("4. Save Student Record\n");
   printf("5. Exit\n");
+  printf("6. Display Statistics\n");
 }
 
 /* Reads one whole line from the keyboard into line[] (which must
@@ -161,7 +209,7 @@ enum LineStatus readLine(char line[]) {
   return LINE_OK;
 }
 
-/* Prompts for a menu choice. Returns 1-5 for a valid choice,
+/* Prompts for a menu choice. Returns 1-6 for a valid choice,
    INPUT_ERROR for anything invalid, or INPUT_EOF if the input
    ran out. */
 int getMenuSelection(void) {
@@ -179,7 +227,7 @@ int getMenuSelection(void) {
   if (status == LINE_TOO_LONG || sscanf(line, "%ld %c", &value, &junk) != 1) {
     return INPUT_ERROR;
   }
-  if (value < MENU_ADD || value > MENU_EXIT) {
+  if (value < MENU_ADD || value > MENU_STATISTICS) {
     return INPUT_ERROR;
   }
 
@@ -205,6 +253,9 @@ bool processMenuSelection(int choice) {
   case MENU_SAVE:
     saveStudentRecord();
     break;
+  case MENU_STATISTICS:
+    displayStatistics();
+    break;
   case MENU_EXIT:
     displayExitMessage();
     keepRunning = false;
@@ -221,8 +272,8 @@ bool processMenuSelection(int choice) {
   return keepRunning;
 }
 
-/* Asks for the ID, name, and GPA. Nothing is saved unless all
-   three are valid. */
+/* Asks for the ID, name, and GPA. Nothing is saved (and no
+   statistic changes) unless all three are valid. */
 void addStudent(void) {
   char line[LINE_SIZE];
   char junk;
@@ -230,42 +281,64 @@ void addStudent(void) {
   long newID = 0;
   double newGpa = 0.0;
   bool idIsValid = false;
+  bool nameIsValid = false;
   bool gpaIsValid = false;
   enum LineStatus status;
+  enum NameStatus nameStatus;
 
   printf("\n");
 
-  /* Student ID */
-  printf("Student ID: ");
-  status = readLine(line);
-  if (status == LINE_OK) {
-    idIsValid = (sscanf(line, "%ld %c", &newID, &junk) == 1) && newID >= 0;
-  }
-  if (!idIsValid) {
-    printf("\nError: Student ID must be a positive whole number.\n\n");
-    return;
+  /* Student ID: ask again until it is valid. */
+  while (!idIsValid) {
+    printf("Student ID: ");
+    status = readLine(line);
+    if (status == LINE_EOF) {
+      displayInputEnded();
+      return;
+    }
+    if (status == LINE_OK) {
+      idIsValid = (sscanf(line, "%ld %c", &newID, &junk) == 1) && newID >= 0;
+    }
+    if (!idIsValid) {
+      printf("\nError: Student ID must be a positive whole number.\n");
+      printf("Please try again.\n\n");
+    }
   }
 
-  /* Student Name */
-  printf("Student Name: ");
-  if (!readStudentName(newName)) {
-    printf("\nError: Student Name must begin with a letter.\n\n");
-    return;
+  /* Student Name: ask again until it is valid. */
+  while (!nameIsValid) {
+    printf("Student Name: ");
+    nameStatus = readStudentName(newName);
+    if (nameStatus == NAME_EOF) {
+      displayInputEnded();
+      return;
+    }
+    nameIsValid = (nameStatus == NAME_OK);
+    if (!nameIsValid) {
+      printf("\nError: Student Name must begin with a letter.\n");
+      printf("Please try again.\n\n");
+    }
   }
 
-  /* GPA */
-  printf("Current GPA: ");
-  status = readLine(line);
-  if (status == LINE_OK) {
-    /* Written as an "in range" test so NaN is rejected. */
-    gpaIsValid = (sscanf(line, "%lf %c", &newGpa, &junk) == 1) &&
-                 (newGpa >= 0.00 && newGpa <= 4.00);
-  }
-  if (!gpaIsValid) {
-    printf("\nERROR\n");
-    printf("Invalid GPA entered.\n");
-    printf("GPA must be between 0.00 and 4.00.\n\n");
-    return;
+  /* GPA: ask again until it is valid. */
+  while (!gpaIsValid) {
+    printf("Current GPA: ");
+    status = readLine(line);
+    if (status == LINE_EOF) {
+      displayInputEnded();
+      return;
+    }
+    if (status == LINE_OK) {
+      /* Written as an "in range" test so NaN is rejected. */
+      gpaIsValid = (sscanf(line, "%lf %c", &newGpa, &junk) == 1) &&
+                   (newGpa >= 0.00 && newGpa <= 4.00);
+    }
+    if (!gpaIsValid) {
+      printf("\nERROR\n");
+      printf("Invalid GPA entered.\n");
+      printf("GPA must be between 0.00 and 4.00.\n");
+      printf("Please try again.\n\n");
+    }
   }
 
   /* Everything is valid, so save it. */
@@ -276,20 +349,30 @@ void addStudent(void) {
   studentAdded = true;
   gradesEntered = false; /* a new student has no grades yet */
 
+  /* Update the program statistics (CCR-007). This is the only
+     place they change, and it is reached only after every
+     validation above has passed. */
+  totalStudents++;
+  gpaSum += newGpa;
+  if (standing == HONORS) {
+    honorsCount++;
+  }
+
   printf("\nStudent successfully added.\n\n");
 }
 
 /* Reads a name into name[] (must hold NAME_SIZE characters).
    Leading spaces are skipped, trailing spaces/newline are removed,
    and names longer than 49 characters are cut off.
-   Returns true if the name starts with a letter. */
-bool readStudentName(char name[]) {
+   Returns NAME_OK if the name starts with a letter, NAME_INVALID
+   if it does not, or NAME_EOF if the input ran out. */
+enum NameStatus readStudentName(char name[]) {
   char line[LINE_SIZE];
   int start = 0;
   size_t len;
 
   if (readLine(line) == LINE_EOF) {
-    return false;
+    return NAME_EOF;
   }
 
   while (line[start] == ' ' || line[start] == '\t') {
@@ -298,7 +381,7 @@ bool readStudentName(char name[]) {
 
   if (!((line[start] >= 'A' && line[start] <= 'Z') ||
         (line[start] >= 'a' && line[start] <= 'z'))) {
-    return false;
+    return NAME_INVALID;
   }
 
   strncpy(name, line + start, NAME_SIZE - 1);
@@ -310,7 +393,7 @@ bool readStudentName(char name[]) {
     name[--len] = '\0';
   }
 
-  return true;
+  return NAME_OK;
 }
 
 /* Returns the academic standing for a GPA. */
@@ -345,15 +428,15 @@ void getStandingText(enum AcademicStanding level, char text[]) {
   }
 }
 
-/* Asks for all five course grades. Each course gets two tries.
-   Nothing is saved unless all five are valid. */
+/* Asks for all five course grades. Each course is asked again
+   until a valid grade is entered. Nothing is saved unless all
+   five are valid (so if the input ends part way, the old grades,
+   if any, are left alone). */
 void enterGrades(void) {
   char line[LINE_SIZE];
   char junk;
   double newGrades[NUM_COURSES];
   bool gradeOk;
-  bool gradesAreValid = true;
-  int attempt;
   int i;
   enum LineStatus status;
 
@@ -364,32 +447,23 @@ void enterGrades(void) {
 
   printf("\n");
 
-  for (i = 0; i < NUM_COURSES && gradesAreValid; i++) {
+  for (i = 0; i < NUM_COURSES; i++) {
     gradeOk = false;
-    attempt = 0;
-    while (attempt < 2 && !gradeOk) {
+    while (!gradeOk) {
       printf("Course %d: ", i + 1);
       status = readLine(line);
       if (status == LINE_EOF) {
-        break; /* end of input */
+        displayInputEnded();
+        return; /* old grades (if any) are left alone */
       }
       gradeOk = (status == LINE_OK) &&
                 (sscanf(line, "%lf %c", &newGrades[i], &junk) == 1) &&
                 (newGrades[i] >= 0 && newGrades[i] <= 100);
-      if (!gradeOk && attempt == 0) {
-        printf("Invalid grade. Please enter a number between 0 and 100.\n");
+      if (!gradeOk) {
+        printf("Invalid grade. Please enter a number between 0 and 100 "
+               "and try again.\n");
       }
-      attempt++;
     }
-    if (!gradeOk) {
-      gradesAreValid = false;
-    }
-  }
-
-  if (!gradesAreValid) {
-    printf("\nError: All course grades must be numbers between 0 and "
-           "100.\n\n");
-    return; /* old grades (if any) are left alone */
   }
 
   for (i = 0; i < NUM_COURSES; i++) {
@@ -505,11 +579,38 @@ void saveStudentRecord(void) {
   printf("%s created.\n\n", FILE_NAME);
 }
 
+/* Prints the program statistics (CCR-007). Only reads the global
+   statistics; it never changes them. The average is a LOCAL
+   variable because it is recalculated every time it is shown.
+   With no students entered yet it is 0.00 (no divide by zero). */
+void displayStatistics(void) {
+  double averageGpa = 0.0;
+
+  if (totalStudents > 0) {
+    averageGpa = gpaSum / totalStudents;
+  }
+
+  printf("\n----------------------------------------\n");
+  printf("SIMS Statistics\n");
+  printf("----------------------------------------\n");
+  printf("Total Students Entered : %d\n", totalStudents);
+  printf("Average GPA : %.2f\n", averageGpa);
+  printf("Honor Students : %d\n", honorsCount);
+  printf("\n");
+}
+
 /* Goodbye message for the Exit option. */
 void displayExitMessage(void) {
   printf("\nThank you for using the\n");
   printf("Student Information Management System.\n");
   printf("Program terminated successfully.\n");
+}
+
+/* Shown when the input runs out in the middle of Add Student or
+   Enter Grades. Nothing was saved, and the re-ask loops stop here. */
+void displayInputEnded(void) {
+  printf("\n\nInput ended before the entry was finished.\n");
+  printf("Nothing was saved.\n\n");
 }
 
 /* Message shown when the input ends unexpectedly (Ctrl+D / Ctrl+Z). */
@@ -522,5 +623,5 @@ void displayEndOfInputMessage(void) {
 void displayInvalidSelection(void) {
   printf("\nERROR\n");
   printf("Invalid menu selection.\n");
-  printf("Please choose an option between 1 and 5.\n\n");
+  printf("Please choose an option between 1 and 6.\n\n");
 }

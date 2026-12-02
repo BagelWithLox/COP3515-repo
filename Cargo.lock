@@ -3,5 +3,13 @@
 version = 4
 
 [[package]]
-name = "data_types"
+name = "ccr"
+version = "0.1.0"
+
+[[package]]
+name = "equipment_rental"
+version = "0.1.0"
+
+[[package]]
+name = "rust_classcode"
 version = "0.1.0"
